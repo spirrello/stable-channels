@@ -1,12 +1,14 @@
-use ureq::Agent;
+use crate::audit::audit_event;
+use crate::constants::{
+    PRICE_CACHE_REFRESH_SECS, PRICE_FETCH_MAX_RETRIES, PRICE_FETCH_RETRY_DELAY_MS,
+};
+use retry::{delay::Fixed, retry};
+use serde_json::json;
 use serde_json::Value;
 use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use retry::{retry, delay::Fixed};
-use crate::audit::audit_event;
-use crate::constants::{PRICE_CACHE_REFRESH_SECS, PRICE_FETCH_RETRY_DELAY_MS, PRICE_FETCH_MAX_RETRIES};
-use serde_json::json;
+use ureq::Agent;
 
 lazy_static::lazy_static! {
     static ref PRICE_CACHE: Arc<Mutex<PriceCache>> = Arc::new(Mutex::new(PriceCache {
@@ -23,13 +25,14 @@ pub struct PriceCache {
 }
 
 // Re-export from constants module
-pub use crate::constants::{PriceFeedConfig as PriceFeed, get_default_price_feeds};
+pub use crate::constants::{get_default_price_feeds, PriceFeedConfig as PriceFeed};
 
 // Get cached price or fetch a new one if needed
 pub fn get_cached_price() -> f64 {
     let should_update = {
         let cache = PRICE_CACHE.lock().unwrap();
-        cache.last_update.elapsed() > Duration::from_secs(PRICE_CACHE_REFRESH_SECS) && !cache.updating
+        cache.last_update.elapsed() > Duration::from_secs(PRICE_CACHE_REFRESH_SECS)
+            && !cache.updating
     };
 
     if should_update {
@@ -72,8 +75,9 @@ pub fn fetch_prices(
             .replace("{currency_lc}", "usd")
             .replace("{currency}", "USD");
 
-        let response = retry(Fixed::from_millis(PRICE_FETCH_RETRY_DELAY_MS).take(PRICE_FETCH_MAX_RETRIES), || {
-            match agent.get(&url).call() {
+        let response = retry(
+            Fixed::from_millis(PRICE_FETCH_RETRY_DELAY_MS).take(PRICE_FETCH_MAX_RETRIES),
+            || match agent.get(&url).call() {
                 Ok(resp) => {
                     if resp.status() >= 200 && resp.status() < 300 {
                         Ok(resp)
@@ -82,11 +86,9 @@ pub fn fetch_prices(
                     }
                 }
                 Err(e) => Err(e.to_string()),
-            }
-        })
-        .map_err(|e| -> Box<dyn Error> {
-            Box::new(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
-        })?;
+            },
+        )
+        .map_err(|e| -> Box<dyn Error> { Box::new(std::io::Error::other(e.to_string())) })?;
 
         let json: Value = response.into_json()?;
         let mut data = &json;
@@ -95,14 +97,17 @@ pub fn fetch_prices(
             if let Some(inner_data) = data.get(key) {
                 data = inner_data;
             } else {
-                eprintln!("Key '{}' not found in the response from {}", key, price_feed.name);
+                eprintln!(
+                    "Key '{}' not found in the response from {}",
+                    key, price_feed.name
+                );
                 continue 'feeds;
             }
         }
 
         // If the value is an array (e.g., Kraken "c": ["<last>", "<vol>"]), take the first item.
         if let Some(arr) = data.as_array() {
-            if let Some(first) = arr.get(0) {
+            if let Some(first) = arr.first() {
                 data = first;
             }
         }
@@ -113,10 +118,16 @@ pub fn fetch_prices(
             if let Ok(price) = price_str.parse::<f64>() {
                 prices.push((price_feed.name.clone(), price));
             } else {
-                eprintln!("Invalid price format for {}: {}", price_feed.name, price_str);
+                eprintln!(
+                    "Invalid price format for {}: {}",
+                    price_feed.name, price_str
+                );
             }
         } else {
-            eprintln!("Price data not found or invalid format for {}", price_feed.name);
+            eprintln!(
+                "Price data not found or invalid format for {}",
+                price_feed.name
+            );
         }
     }
 
@@ -132,7 +143,7 @@ pub fn get_latest_price(agent: &Agent) -> Result<f64, Box<dyn Error>> {
     let prices = fetch_prices(agent, &price_feeds)?;
 
     for (feed_name, price) in &prices {
-        println!("{:<25} ${:>1.2}", feed_name, price);
+        println!("{feed_name:<25} ${price:>1.2}");
     }
 
     let mut price_values: Vec<f64> = prices.iter().map(|(_, price)| *price).collect();
@@ -143,6 +154,6 @@ pub fn get_latest_price(agent: &Agent) -> Result<f64, Box<dyn Error>> {
         price_values[price_values.len() / 2]
     };
 
-    println!("\nMedian BTC/USD price:     ${:.2}\n", median_price);
+    println!("\nMedian BTC/USD price:     ${median_price:.2}\n");
     Ok(median_price)
 }

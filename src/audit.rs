@@ -1,7 +1,6 @@
-use std::io::Write;
 use serde_json::Value;
+use std::io::Write;
 use std::sync::OnceLock;
-
 
 static AUDIT_LOG_PATH: OnceLock<String> = OnceLock::new();
 
@@ -34,7 +33,7 @@ pub fn audit_event(event: &str, data: Value) {
             .append(true)
             .open(path)
         {
-            let _ = writeln!(file, "{}", log_line);
+            let _ = writeln!(file, "{log_line}");
         }
     }
 }
